@@ -117,6 +117,7 @@ class AWSMCPProxyClientFactory:
         self._initialize_request: InitializeRequest | None = None
         self._connect_lock = asyncio.Lock()
         self._connected = False
+        self._generation = 0
 
     def set_init_params(self, initialize_request: InitializeRequest):
         """Set client init parameters."""
@@ -152,7 +153,37 @@ class AWSMCPProxyClientFactory:
                 if not self._connected:
                     await client._connect()
                     self._connected = True
+                    self._generation += 1
         return client
+
+    @property
+    def generation(self) -> int:
+        """How many backend sessions have been opened, so a caller can tell one from the next."""
+        return self._generation
+
+    async def reconnect(self, generation: int) -> None:
+        """Replace the backend session that ``generation`` names with a new one.
+
+        The backend can end a session on its side while the proxy still holds it: it answers
+        the next request with HTTP 404 and ``-30001`` (SessionId not found), and keeps doing so.
+        One reason is that the caller's principal changed, as it does when EKS Pod Identity or
+        another container credential provider returns a new role session name on refresh.
+
+        Several calls can fail on the same expired session at once. Only the first one opens a
+        new session; the others find ``generation`` out of date and use that new session.
+        """
+        async with self._connect_lock:
+            if generation != self._generation:
+                return
+            client = await self.get_client()
+            self._connected = False
+            try:
+                await client._disconnect(force=True)
+            except Exception:
+                logger.warning('Failed to close the expired backend session.', exc_info=True)
+            await client._connect()
+            self._connected = True
+            self._generation += 1
 
     async def __call__(self) -> Client:
         """Implement the callable factory interface."""
