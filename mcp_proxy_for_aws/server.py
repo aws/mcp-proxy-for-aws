@@ -122,6 +122,10 @@ async def run_proxy(args) -> None:
             client_factory=client_factory,
             name='MCP Proxy for AWS',
             version=__version__,
+            # Forward `skills/list` and `skills/get`. InitializeMiddleware already advertises
+            # the backend's capabilities, Skills extension included, so without this the proxy
+            # promises the extension and then answers its methods with Method not found.
+            skills=True,
             instructions=(
                 'MCP Proxy for AWS provides access to SigV4 protected MCP servers through a single interface. '
                 'This proxy handles authentication and request routing to the appropriate backend services.'
