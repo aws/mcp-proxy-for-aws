@@ -333,6 +333,10 @@ class TestValidateRequiredArgs:
             'https://bedrock-agentcore.us-east-1.amazonaws.com',  # Clean runtime
             'https://bedrock-agentcore.us-east-1.amazonaws.com/runtimes/arn%3Aaws%3Abedrock-agentcore%3Aus-east-1%3A216123456714%3Aruntime%2Fhosted_agent_99wdf-hYKYrgAHVr/invocations',
             'https://gateway-quick-start-242206-rsdehprct2.gateway.bedrock-agentcore.eu-central-1.amazonaws.com/mcp',
+            # China Regions: without the amazonaws.com.cn case the gateway falls through to the
+            # first hostname segment and is signed for the wrong service.
+            'https://bedrock-agentcore.cn-north-1.amazonaws.com.cn/runtimes/arn%3Aaws-cn%3Abedrock-agentcore%3Acn-north-1%3A111122223333%3Aruntime%2Fagent-abc/invocations',
+            'https://my-gateway-abc123.gateway.bedrock-agentcore.cn-northwest-1.amazonaws.com.cn/mcp',
         ]
 
         for endpoint in test_cases:
@@ -417,6 +421,29 @@ class TestDetermineSigningRegion:
 
         assert result == expected_region
         # Environment variable should not be checked when region can be parsed from endpoint
+
+    @pytest.mark.parametrize(
+        'endpoint, expected_region',
+        [
+            (
+                'https://bedrock-agentcore.cn-north-1.amazonaws.com.cn/runtimes/arn%3Aaws-cn%3Abedrock-agentcore%3Acn-north-1%3A111122223333%3Aruntime%2Fagent-abc/invocations',
+                'cn-north-1',
+            ),
+            (
+                'https://my-gateway-abc123.gateway.bedrock-agentcore.cn-northwest-1.amazonaws.com.cn/mcp',
+                'cn-northwest-1',
+            ),
+        ],
+    )
+    @patch('os.getenv')
+    def test_determine_region_from_china_bedrock_agentcore_endpoint(
+        self, mock_getenv, endpoint, expected_region
+    ):
+        """The signing region is parsed from China Regions (amazonaws.com.cn) endpoints."""
+        result = determine_signing_region(endpoint, None)
+
+        assert result == expected_region
+        mock_getenv.assert_not_called()
 
     @patch('os.getenv')
     def test_determine_region_from_lambda_web_function_endpoint(self, mock_getenv):
