@@ -187,3 +187,110 @@ class TestCredentialErrorFromTheSdk:
     def test_other_mcp_errors_are_not(self, code):
         """Other codes are not credential errors."""
         assert not ToolErrorMiddleware._is_credential_error(MCPError(code=code, message='x'))
+
+
+def _make_factory(generation: int = 1) -> Mock:
+    """Create a mock client factory that records reconnects."""
+    factory = Mock()
+    factory.generation = generation
+    factory.reconnect = AsyncMock()
+    return factory
+
+
+def _session_expired() -> MCPError:
+    """The error the AWS MCP Server returns for a session it no longer knows."""
+    return MCPError(
+        code=-30001,
+        message='The provided SessionId was not found or has expired, '
+        'please re-initialize your connection.',
+    )
+
+
+class TestSessionRecovery:
+    """A call that fails on an expired backend session gets a new session and one retry."""
+
+    @pytest.mark.asyncio
+    async def test_retries_once_on_a_new_session(self):
+        """The call is retried after the factory opens a new session."""
+        factory = _make_factory(generation=7)
+        middleware = ToolErrorMiddleware(tool_call_timeout=5.0, client_factory=factory)
+        expected = ToolResult(content=[mt.TextContent(type='text', text='ok')])
+        call_next = AsyncMock(side_effect=[_session_expired(), expected])
+
+        result = await middleware.on_call_tool(_make_context(), call_next)
+
+        assert result is expected
+        factory.reconnect.assert_awaited_once_with(7)
+        assert call_next.await_count == 2
+
+    @pytest.mark.asyncio
+    async def test_recognises_the_error_wrapped_by_fastmcp(self):
+        """FastMCP raises a ToolError whose cause is the backend's MCPError."""
+        factory = _make_factory()
+        middleware = ToolErrorMiddleware(tool_call_timeout=5.0, client_factory=factory)
+        wrapped = ToolError("Error calling tool 'aws___run_script'")
+        wrapped.__cause__ = _session_expired()
+        expected = ToolResult(content=[])
+        call_next = AsyncMock(side_effect=[wrapped, expected])
+
+        assert await middleware.on_call_tool(_make_context(), call_next) is expected
+        factory.reconnect.assert_awaited_once()
+
+    @pytest.mark.asyncio
+    async def test_recognises_the_sdk_session_terminated_error(self):
+        """A 404 without a JSON-RPC body reaches the proxy as 'Session terminated'."""
+        factory = _make_factory()
+        middleware = ToolErrorMiddleware(tool_call_timeout=5.0, client_factory=factory)
+        expected = ToolResult(content=[])
+        call_next = AsyncMock(
+            side_effect=[MCPError(code=-32600, message='Session terminated'), expected]
+        )
+
+        assert await middleware.on_call_tool(_make_context(), call_next) is expected
+        factory.reconnect.assert_awaited_once()
+
+    @pytest.mark.asyncio
+    async def test_does_not_retry_other_errors(self):
+        """Errors that are not about the session are reported without a retry."""
+        factory = _make_factory()
+        middleware = ToolErrorMiddleware(tool_call_timeout=5.0, client_factory=factory)
+        call_next = AsyncMock(side_effect=MCPError(code=-32600, message='Invalid request'))
+
+        with pytest.raises(ToolError, match='Invalid request'):
+            await middleware.on_call_tool(_make_context(), call_next)
+        factory.reconnect.assert_not_awaited()
+        call_next.assert_awaited_once()
+
+    @pytest.mark.asyncio
+    async def test_retries_only_once(self):
+        """If the new session fails too, the error is reported and not retried again."""
+        factory = _make_factory()
+        middleware = ToolErrorMiddleware(tool_call_timeout=5.0, client_factory=factory)
+        call_next = AsyncMock(side_effect=[_session_expired(), _session_expired()])
+
+        with pytest.raises(ToolError, match='SessionId was not found'):
+            await middleware.on_call_tool(_make_context(), call_next)
+        factory.reconnect.assert_awaited_once()
+        assert call_next.await_count == 2
+
+    @pytest.mark.asyncio
+    async def test_reports_a_failed_reconnect(self):
+        """A reconnect that fails is reported as the tool call's error."""
+        factory = _make_factory()
+        factory.reconnect = AsyncMock(side_effect=MCPError(code=-32603, message='down'))
+        middleware = ToolErrorMiddleware(tool_call_timeout=5.0, client_factory=factory)
+        call_next = AsyncMock(side_effect=_session_expired())
+
+        with pytest.raises(ToolError, match='down'):
+            await middleware.on_call_tool(_make_context(), call_next)
+        call_next.assert_awaited_once()
+
+    @pytest.mark.asyncio
+    async def test_without_a_factory_the_error_is_reported(self):
+        """Without a client factory the middleware keeps its old behavior."""
+        middleware = _make_middleware()
+        call_next = AsyncMock(side_effect=_session_expired())
+
+        with pytest.raises(ToolError, match='SessionId was not found'):
+            await middleware.on_call_tool(_make_context(), call_next)
+        call_next.assert_awaited_once()
