@@ -14,10 +14,11 @@
 
 """Unit tests for sigv4_helper module."""
 
+import datetime
 import httpx2
 import logging
 import pytest
-from botocore.credentials import BaseAssumeRoleCredentialFetcher
+from botocore.credentials import BaseAssumeRoleCredentialFetcher, Credentials
 from httpx2 import __version__ as httpx_version
 from mcp.types import Implementation
 from mcp_proxy_for_aws import __version__
@@ -64,6 +65,50 @@ class TestSigV4HTTPXAuth:
         # Verify request was signed (check for required SigV4 headers)
         assert 'Authorization' in signed_request.headers
         assert 'X-Amz-Date' in signed_request.headers
+
+    @staticmethod
+    def _sign(accept_encoding: str) -> httpx2.Request:
+        credentials = Credentials('test_access_key', 'test_secret_key', 'test_token')
+        request = httpx2.Request(
+            'POST',
+            'https://aws-mcp.us-east-1.api.aws/mcp',
+            headers={
+                'Host': 'aws-mcp.us-east-1.api.aws',
+                'Accept': 'application/json, text/event-stream',
+                'Accept-Encoding': accept_encoding,
+                'Connection': 'keep-alive',
+                'Content-Type': 'application/json',
+            },
+            content=b'{"jsonrpc": "2.0", "id": 1, "method": "tools/call"}',
+        )
+        auth = SigV4HTTPXAuth(credentials, 'aws-mcp', 'us-east-1')
+        fixed_now = datetime.datetime(2026, 12, 10, 12, 0, 0)
+        with patch('botocore.auth.get_current_datetime', return_value=fixed_now):
+            return next(auth.auth_flow(request))
+
+    @staticmethod
+    def _signed_headers(request: httpx2.Request) -> list[str]:
+        authorization = request.headers['Authorization']
+        signed = authorization.split('SignedHeaders=')[1].split(',')[0]
+        return signed.split(';')
+
+    def test_accept_encoding_and_connection_are_sent_but_not_signed(self):
+        """The transport sets both, so neither is part of the signature (#507)."""
+        signed_request = self._sign('gzip, deflate, zstd')
+
+        signed_headers = self._signed_headers(signed_request)
+        assert 'accept-encoding' not in signed_headers
+        assert 'connection' not in signed_headers
+        assert {'accept', 'content-type', 'host', 'x-amz-date'} <= set(signed_headers)
+        assert signed_request.headers['Accept-Encoding'] == 'gzip, deflate, zstd'
+        assert signed_request.headers['Connection'] == 'keep-alive'
+
+    def test_signature_does_not_depend_on_the_decoders_httpx_can_import(self):
+        """Python 3.14+ adds zstd to Accept-Encoding; the signature must not change (#507)."""
+        without_zstd = self._sign('gzip, deflate')
+        with_zstd = self._sign('gzip, deflate, zstd')
+
+        assert without_zstd.headers['Authorization'] == with_zstd.headers['Authorization']
 
 
 class TestCreateAwsSession:
