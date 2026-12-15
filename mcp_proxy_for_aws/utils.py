@@ -152,7 +152,8 @@ def get_service_name_and_region_from_endpoint(endpoint: str) -> tuple[str, str]:
 
     Notes:
         - Validates URL scheme is HTTPS before parsing
-        - Matches bedrock-agentcore endpoints (gateway and runtime)
+        - Matches bedrock-agentcore endpoints (gateway and runtime), including the China Regions
+          (amazonaws.com.cn)
         - Matches AWS API Gateway endpoints (service.region.api.aws)
         - Matches Lambda Web Function endpoints (domain-id.shard-id.lambda-web.region.on.aws)
         - Falls back to extracting first hostname segment as service name
@@ -166,6 +167,8 @@ def get_service_name_and_region_from_endpoint(endpoint: str) -> tuple[str, str]:
     match hostname.split('.'):
         case [*_, 'bedrock-agentcore', region, 'amazonaws', 'com']:
             return 'bedrock-agentcore', region  # gateway and runtime
+        case [*_, 'bedrock-agentcore', region, 'amazonaws', 'com', 'cn']:
+            return 'bedrock-agentcore', region  # gateway and runtime in the China Regions
         case [service, region, 'api', 'aws']:
             return service, region
         case [_, _, 'lambda-web', region, 'on', 'aws']:
