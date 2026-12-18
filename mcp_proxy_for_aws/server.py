@@ -128,7 +128,7 @@ async def run_proxy(args) -> None:
             ),
         )
         add_initialize_middleware(proxy, client_factory)
-        add_tool_error_middleware(proxy, args.tool_timeout)
+        add_tool_error_middleware(proxy, args.tool_timeout, client_factory)
         add_logging_middleware(proxy, args.log_level)
         add_tool_filtering_middleware(proxy, args.read_only)
 
@@ -173,15 +173,22 @@ def add_initialize_middleware(mcp: FastMCP, client_factory: AWSMCPProxyClientFac
     mcp.middleware.insert(0, InitializeMiddleware(client_factory))
 
 
-def add_tool_error_middleware(mcp: FastMCP, tool_timeout: float) -> None:
+def add_tool_error_middleware(
+    mcp: FastMCP,
+    tool_timeout: float,
+    client_factory: AWSMCPProxyClientFactory | None = None,
+) -> None:
     """Add tool error middleware.
 
     Args:
         mcp: The FastMCP instance to add the middleware to
         tool_timeout: Maximum seconds a tool call may take.
+        client_factory: The client factory whose backend session is replaced when it expires
     """
     logger.info('Adding tool error middleware with tool_timeout=%s', tool_timeout)
-    mcp.add_middleware(ToolErrorMiddleware(tool_call_timeout=tool_timeout))
+    mcp.add_middleware(
+        ToolErrorMiddleware(tool_call_timeout=tool_timeout, client_factory=client_factory)
+    )
 
 
 def add_profile_override_middleware(

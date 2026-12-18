@@ -428,6 +428,90 @@ async def test_disconnect_marks_the_factory_unconnected():
 
 
 @pytest.mark.asyncio
+async def test_reconnect_replaces_the_current_session():
+    """Reconnecting the current session closes it and opens a new one."""
+    factory, client = _factory_with_client(AsyncMock())
+    client._disconnect = AsyncMock()
+    await factory.ensure_connected()
+    generation = factory.generation
+
+    await factory.reconnect(generation)
+
+    client._disconnect.assert_awaited_once_with(force=True)
+    assert client._connect.await_count == 2
+    assert factory.connected
+    assert factory.generation == generation + 1
+
+
+@pytest.mark.asyncio
+async def test_reconnect_skips_a_session_that_was_already_replaced():
+    """A caller holding an old generation uses the session another caller opened."""
+    factory, client = _factory_with_client(AsyncMock())
+    client._disconnect = AsyncMock()
+    await factory.ensure_connected()
+    stale = factory.generation
+    await factory.reconnect(stale)
+
+    await factory.reconnect(stale)
+
+    client._disconnect.assert_awaited_once()
+    assert client._connect.await_count == 2
+
+
+@pytest.mark.asyncio
+async def test_reconnect_opens_one_session_when_called_concurrently():
+    """Calls that failed on the same expired session open only one new session."""
+
+    async def slow_connect():
+        await asyncio.sleep(0.05)
+
+    factory, client = _factory_with_client(slow_connect)
+    client._disconnect = AsyncMock()
+    await factory.ensure_connected()
+    generation = factory.generation
+
+    await asyncio.gather(*(factory.reconnect(generation) for _ in range(5)))
+
+    client._disconnect.assert_awaited_once()
+    assert client._connect.await_count == 2
+
+
+@pytest.mark.asyncio
+async def test_reconnect_ignores_a_failed_close():
+    """The expired session may fail to close; the new session is still opened."""
+    factory, client = _factory_with_client(AsyncMock())
+    client._disconnect = AsyncMock(side_effect=httpx2.ConnectError('gone'))
+    await factory.ensure_connected()
+
+    await factory.reconnect(factory.generation)
+
+    assert client._connect.await_count == 2
+    assert factory.connected
+
+
+@pytest.mark.asyncio
+async def test_reconnect_leaves_the_factory_unconnected_when_the_connect_fails():
+    """A failed reconnect lets the next request connect again."""
+    attempts = []
+
+    async def connect_then_fail():
+        attempts.append(1)
+        if len(attempts) == 2:
+            raise MCPError(code=-32603, message='down')
+
+    factory, client = _factory_with_client(connect_then_fail)
+    client._disconnect = AsyncMock()
+    await factory.ensure_connected()
+
+    with pytest.raises(MCPError, match='down'):
+        await factory.reconnect(factory.generation)
+    assert not factory.connected
+
+    await factory.ensure_connected()
+    assert client._connect.await_count == 3
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ('botocore_error', 'expected_hint'),
     [
