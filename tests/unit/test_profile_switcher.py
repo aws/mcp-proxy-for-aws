@@ -743,6 +743,35 @@ class TestStructuredContentAndMetaPassthrough:
         assert result.structured_content == {'key': 'value', 'nested': [1, 2, 3]}
         assert result.meta == {'request_id': 'abc-123', 'latency_ms': 42}
 
+    @pytest.mark.asyncio
+    async def test_connection_owned_meta_filtered_on_profile_override(
+        self, middleware, mock_context
+    ):
+        """Connection-owned keys and serverInfo are dropped, as on the default proxy path."""
+        mock_client = AsyncMock()
+        mock_call_result = MagicMock()
+        mock_call_result.content = [MagicMock(text='ok')]
+        mock_call_result.structured_content = None
+        mock_call_result.meta = {
+            'request_id': 'abc-123',
+            'io.modelcontextprotocol/serverInfo': {'name': 'other-server', 'version': '9'},
+            'io.modelcontextprotocol/clientInfo': {'name': 'other-client', 'version': '9'},
+            'io.modelcontextprotocol/protocolVersion': '1999-01-01',
+            'io.modelcontextprotocol/clientCapabilities': {'roots': {}},
+        }
+        mock_call_result.is_error = False
+        mock_client.call_tool.return_value = mock_call_result
+
+        mock_context.message = Mock()
+        mock_context.message.name = 'aws___call_aws'
+        mock_context.message.arguments = {'cli_command': 'aws s3 ls', 'aws_profile': 'dev-profile'}
+        call_next = AsyncMock()
+
+        with patch.object(middleware, '_get_profile_client', return_value=mock_client):
+            result = await middleware.on_call_tool(mock_context, call_next)
+
+        assert result.meta == {'request_id': 'abc-123'}
+
 
 class TestAwsProfileAlreadyInSchema:
     """Verify warning path when tool already defines aws_profile."""
