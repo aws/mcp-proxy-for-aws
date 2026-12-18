@@ -14,11 +14,11 @@ name = "mcp-proxy-for-aws-cli"
 
 # Kept in lockstep with mcp-proxy-for-aws by commitizen; the derived metadata pins
 # `mcp-proxy-for-aws` to exactly this version.
-version = "2.0.0"
+version = "2.0.1"
 
 description = "MCP Proxy for AWS (version-pinned CLI distribution)"
 readme = "README.md"
-requires-python = ">=3.11,<3.15"
+requires-python = ">=3.11,<3.16"
 
 # Filled in at build time from uv.lock by hatch_build.py.
 dynamic = ["dependencies"]
@@ -38,6 +38,7 @@ classifiers = [
     "Programming Language :: Python :: 3.12",
     "Programming Language :: Python :: 3.13",
     "Programming Language :: Python :: 3.14",
+    "Programming Language :: Python :: 3.15",
 ]
 
 [project.urls]
