@@ -87,6 +87,16 @@ SENSITIVE_HEADERS = frozenset({'authorization', 'x-amz-security-token', 'x-amz-d
 
 RESERVED_HEADERS = frozenset({'authorization', 'date', 'x-amz-date', 'x-amz-security-token'})
 
+# Headers sent on the request but left out of the SigV4 signature. The HTTP
+# client sets both from its own transport state, not from anything the proxy
+# means to sign, so a hop that rewrites them would break the signature:
+# - connection: 'keep-alive' is not part of the server's signature calculation.
+# - accept-encoding: httpx2 lists every decoder it can import, so the value
+#   depends on the environment ('gzip, deflate, zstd' on Python 3.14+, where
+#   compression.zstd is in the stdlib). Signed with zstd in it, identity-checked
+#   tools on the AWS MCP Server fail with a 401 (#507).
+UNSIGNED_HEADERS = frozenset({'connection', 'accept-encoding'})
+
 
 def find_reserved_headers(names: Iterable[str]) -> list[str]:
     """Return any names that SigV4 signing would overwrite."""
@@ -160,10 +170,7 @@ class SigV4HTTPXAuth(httpx2.Auth):
     ) -> Generator[httpx2.Request, httpx2.Response, None]:
         """Signs the request with SigV4 and adds the signature to the request headers."""
         # Create an AWS request
-        headers = dict(request.headers)
-        # Header 'connection' = 'keep-alive' is not used in calculating the request
-        # signature on the server-side, and results in a signature mismatch if included
-        headers.pop('connection', None)  # Remove if present, ignore if not
+        headers = {k: v for k, v in request.headers.items() if k.lower() not in UNSIGNED_HEADERS}
 
         aws_request = AWSRequest(
             method=request.method,
