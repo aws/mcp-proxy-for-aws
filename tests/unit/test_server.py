@@ -107,6 +107,8 @@ class TestServer:
         assert call_args[0][5] is None  # profile
         mock_client_factory_class.assert_called_once_with(mock_transport)
         mock_fastmcp_proxy.assert_called_once()
+        # The proxy advertises the backend's Skills extension, so it must also forward it.
+        assert mock_fastmcp_proxy.call_args.kwargs['skills'] is True
         mock_add_filtering.assert_called_once_with(mock_proxy, True)
         mock_add_retry.assert_called_once_with(mock_proxy, 1)
         mock_proxy.run_async.assert_called_once_with(

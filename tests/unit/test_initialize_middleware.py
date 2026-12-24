@@ -717,3 +717,42 @@ async def test_concurrent_requests_all_fail_while_the_backend_is_unreachable():
     assert all(isinstance(result, MCPError) for result in results)
     call_next.assert_not_awaited()
     assert not factory.connected
+
+
+@pytest.mark.parametrize('skills', [True, False])
+@pytest.mark.asyncio
+async def test_skills_are_forwarded_when_the_proxy_enables_them(tmp_path, skills):
+    """A client discovers and reads the backend's skills through the proxy.
+
+    The proxy advertises the backend's capabilities, Skills extension included. Without
+    `skills=True` on FastMCPProxy it then answers `skills/list` with Method not found, so the
+    client sees the extension but cannot use it. Reading the files themselves goes through
+    `resources/read` and works either way.
+    """
+    from fastmcp.skills import Skill, SkillsClientExtension
+    from fastmcp.skills.provider import SkillCatalogProvider
+
+    skill_dir = tmp_path / 'demo-skill'
+    (skill_dir / 'references').mkdir(parents=True)
+    (skill_dir / 'SKILL.md').write_text(
+        '---\nname: demo-skill\ndescription: A demo skill served by the backend.\n---\n\nUse it.\n'
+    )
+    (skill_dir / 'references' / 'notes.md').write_text('notes\n')
+
+    backend = FastMCP('backend-server')
+    backend.add_provider(SkillCatalogProvider([Skill.from_directory(skill_dir)]))
+
+    factory = AWSMCPProxyClientFactory(FastMCPTransport(backend))
+    proxy = FastMCPProxy(client_factory=factory, name='MCP Proxy for AWS', skills=skills)
+    proxy.add_middleware(InitializeMiddleware(factory))
+
+    async with Client(proxy, mode='auto', extensions=[SkillsClientExtension()]) as client:
+        skill = await client.read_skill('skill://demo-skill/SKILL.md')
+        assert skill.name == 'demo-skill'
+        assert sorted(skill.files) == ['SKILL.md', 'references/notes.md']
+        if skills:
+            listed = await client.list_skills()
+            assert [s.uri for s in listed] == ['skill://demo-skill/SKILL.md']
+        else:
+            with pytest.raises(MCPError, match='Method not found'):
+                await client.list_skills()
