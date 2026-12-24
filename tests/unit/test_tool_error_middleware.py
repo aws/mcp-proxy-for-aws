@@ -79,8 +79,20 @@ class TestToolErrorMiddleware:
 
         context = _make_context(tool_name='slow_tool')
 
-        with pytest.raises(ToolError, match='slow_tool'):
+        with pytest.raises(ToolError, match=r"'slow_tool' failed: .*\(TimeoutError\)"):
             await middleware.on_call_tool(context, hang_forever)
+
+    @pytest.mark.asyncio
+    async def test_transport_error_without_text_names_the_root_cause(self, caplog):
+        """A reset connection has no text, so its type is reported."""
+        middleware = _make_middleware()
+        error = ToolError("Error calling tool 'test_tool': ")
+        error.__cause__ = httpx2.ConnectError('')
+        call_next = AsyncMock(side_effect=error)
+
+        with pytest.raises(ToolError, match=r'\(ConnectError\)\. Please retry'):
+            await middleware.on_call_tool(_make_context(), call_next)
+        assert '(ConnectError)' in caplog.text
 
     @pytest.mark.asyncio
     async def test_credential_error_suggests_profile(self):
