@@ -60,8 +60,13 @@ class ToolErrorMiddleware(Middleware):
                 return await call_next(context)
         except Exception as e:
             tool_name = context.message.name
-            logger.error('Tool call %r failed: %s.', tool_name, e)
-            message = f'Tool call {tool_name!r} failed: {e}. Please retry.'
+            # Transport errors and timeouts often have no text, so name the root cause too.
+            root: BaseException = e
+            while root.__cause__ is not None:
+                root = root.__cause__
+            detail = f'{e} ({type(root).__name__})'
+            logger.error('Tool call %r failed: %s.', tool_name, detail)
+            message = f'Tool call {tool_name!r} failed: {detail}. Please retry.'
             if self._is_credential_error(e):
                 message = (
                     f'Tool call {tool_name!r} failed due to expired or invalid AWS credentials.'
