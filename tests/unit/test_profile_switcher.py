@@ -1045,3 +1045,97 @@ class TestProfileClientCustomHeaders:
             await mw._get_profile_client('dev-profile')
 
         assert mock_create.call_args.args[-1] == {'x-tenant': 'acme'}
+
+
+class TestReadOnlyEnforcementOnProfileSwitch:
+    """Read-only must be checked against the target profile's view of the tool."""
+
+    @staticmethod
+    def _ro_middleware():
+        return ProfileOverrideMiddleware(
+            allowed_profiles=ALLOWED_PROFILES,
+            default_profile='default-profile',
+            service='lambda',
+            region='us-east-1',
+            metadata={},
+            timeout=httpx2.Timeout(30),
+            endpoint='https://test.us-east-1.api.aws/mcp',
+            read_only=True,
+        )
+
+    @staticmethod
+    def _client(tools):
+        client = AsyncMock()
+        client.list_tools.return_value = tools
+        result = MagicMock()
+        result.content = 'ok'
+        result.structured_content = None
+        result.meta = None
+        result.is_error = False
+        client.call_tool.return_value = result
+        return client
+
+    @staticmethod
+    def _tool(name, read_only):
+        tool = Mock()
+        tool.name = name
+        tool.annotations = Mock(readOnlyHint=read_only)
+        return tool
+
+    @staticmethod
+    def _ctx(mock_context):
+        mock_context.message = Mock()
+        mock_context.message.name = 'aws___run_script'
+        mock_context.message.arguments = {'aws_profile': 'dev-profile'}
+        return mock_context
+
+    @pytest.mark.asyncio
+    async def test_rejects_when_profile_reports_tool_as_write(self, mock_context):
+        """Profile session sees readOnlyHint=False: the call is rejected, never forwarded."""
+        mw = self._ro_middleware()
+        client = self._client([self._tool('aws___run_script', False)])
+        with patch.object(mw, '_get_profile_client', return_value=client):
+            with pytest.raises(ToolError, match='not available in read-only mode'):
+                await mw.on_call_tool(self._ctx(mock_context), AsyncMock())
+        client.call_tool.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_rejects_when_annotation_missing(self, mock_context):
+        """No annotation is treated as write-capable."""
+        mw = self._ro_middleware()
+        tool = Mock()
+        tool.name = 'aws___run_script'
+        tool.annotations = None
+        client = self._client([tool])
+        with patch.object(mw, '_get_profile_client', return_value=client):
+            with pytest.raises(ToolError, match='not available in read-only mode'):
+                await mw.on_call_tool(self._ctx(mock_context), AsyncMock())
+        client.call_tool.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_fails_closed_when_tool_not_listed_for_profile(self, mock_context):
+        """Tool absent from the profile's list: reject rather than assume read-only."""
+        mw = self._ro_middleware()
+        client = self._client([self._tool('other_tool', True)])
+        with patch.object(mw, '_get_profile_client', return_value=client):
+            with pytest.raises(ToolError, match='could not be verified'):
+                await mw.on_call_tool(self._ctx(mock_context), AsyncMock())
+        client.call_tool.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_allows_when_profile_reports_tool_as_read_only(self, mock_context):
+        """Profile session sees readOnlyHint=True: the call goes through."""
+        mw = self._ro_middleware()
+        client = self._client([self._tool('aws___run_script', True)])
+        with patch.object(mw, '_get_profile_client', return_value=client):
+            await mw.on_call_tool(self._ctx(mock_context), AsyncMock())
+        client.call_tool.assert_called_once()
+
+    @pytest.mark.asyncio
+    async def test_no_check_when_read_only_disabled(self, middleware, mock_context):
+        """Without --read-only the tool list is not fetched."""
+        client = self._client([self._tool('aws___run_script', False)])
+        with patch.object(middleware, '_get_profile_client', return_value=client):
+            await middleware.on_call_tool(self._ctx(mock_context), AsyncMock())
+        client.list_tools.assert_not_called()
+        client.call_tool.assert_called_once()

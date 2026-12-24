@@ -67,6 +67,7 @@ class ProfileOverrideMiddleware(Middleware):
         disable_telemetry: bool = False,
         skip_auth: bool = False,
         headers: dict[str, str] | None = None,
+        read_only: bool = False,
     ) -> None:
         """Initialize the middleware with connection and profile configuration.
 
@@ -86,6 +87,7 @@ class ProfileOverrideMiddleware(Middleware):
         self._disable_telemetry = disable_telemetry
         self._skip_auth = skip_auth
         self._headers = headers
+        self._read_only = read_only
         self._profile_clients: dict[str, Client] = {}
         self._lock = asyncio.Lock()
 
@@ -220,6 +222,17 @@ class ProfileOverrideMiddleware(Middleware):
             except Exception:
                 logger.exception('Failed to disconnect profile client %s', profile)
 
+    async def _ensure_read_only(self, client: Client, tool_name: str, profile: str) -> None:
+        tools = await client.list_tools()
+        tool = next((t for t in tools if t.name == tool_name), None)
+        if tool is None:
+            raise ToolError(
+                f'Tool {tool_name!r} could not be resolved for profile {profile!r}, '
+                'so its read-only hint could not be verified.'
+            )
+        if not getattr(tool.annotations, 'readOnlyHint', False):
+            raise ToolError(f'Tool {tool_name!r} is not available in read-only mode.')
+
     async def _call_with_profile(
         self,
         profile: str,
@@ -258,6 +271,8 @@ class ProfileOverrideMiddleware(Middleware):
             ) from e
 
         try:
+            if self._read_only:
+                await self._ensure_read_only(client, context.message.name, profile)
             result = await client.call_tool(context.message.name, arguments, raise_on_error=False)
             if result.is_error:
                 # Propagate the backend error message to the agent
