@@ -16,7 +16,7 @@ import asyncio
 import inspect
 import mcp.types as mt
 import pytest
-from fastmcp import Client, FastMCP
+from fastmcp import Client, Context, FastMCP
 from fastmcp.client.transports import FastMCPTransport
 from fastmcp.server.providers.proxy import FastMCPProxy
 from mcp import MCPError
@@ -28,6 +28,7 @@ from mcp_proxy_for_aws.context import (
 )
 from mcp_proxy_for_aws.middleware.initialize_middleware import InitializeMiddleware
 from mcp_proxy_for_aws.proxy import AWSMCPProxyClient, AWSMCPProxyClientFactory
+from mcp_proxy_for_aws.server import add_initialize_middleware
 from mcp_proxy_for_aws.sigv4_helper import _build_user_agent
 from typing import Any
 from unittest.mock import AsyncMock, Mock, PropertyMock, patch
@@ -652,6 +653,65 @@ async def test_proxy_advertises_the_backends_capabilities_not_its_own(mode):
     assert advertised.resources is None
     assert advertised.tools == mt.ToolsCapability(list_changed=False)
     assert advertised.extensions == {'io.modelcontextprotocol/tasks': {}}
+
+
+def make_proxy_to(backend: FastMCP, backend_mode: str) -> FastMCPProxy:
+    """A proxy to ``backend``, with the middleware where the server puts it."""
+    factory = AWSMCPProxyClientFactory(FastMCPTransport(backend))
+    factory._client = AWSMCPProxyClient(FastMCPTransport(backend), mode=backend_mode)
+    proxy = FastMCPProxy(client_factory=factory, name='MCP Proxy for AWS')
+    add_initialize_middleware(proxy, factory)
+    return proxy
+
+
+@pytest.mark.parametrize('backend_mode', ['legacy', 'auto'])
+@pytest.mark.parametrize('declared', [{'elicitation', 'sampling', 'roots'}, {'roots'}, set()])
+@pytest.mark.asyncio
+async def test_backend_is_told_what_the_client_supports(declared, backend_mode):
+    """The backend sees the features the client declared in its handshake, and no others."""
+    backend = FastMCP('backend-server')
+
+    @backend.tool()
+    def client_features(ctx: Context) -> list[str]:
+        """The features the backend believes its client has."""
+        capabilities = ctx.session.client_capabilities
+        features = ('elicitation', 'sampling', 'roots')
+        return [name for name in features if getattr(capabilities, name) is not None]
+
+    handlers = {
+        'elicitation': {'elicitation_handler': AsyncMock()},
+        'sampling': {'sampling_handler': AsyncMock()},
+        'roots': {'roots': ['file:///workspace']},
+    }
+    options: dict[str, Any] = {}
+    for name in declared:
+        options.update(handlers[name])
+
+    async with Client(make_proxy_to(backend, backend_mode), mode='legacy', **options) as client:
+        result = await client.call_tool('client_features')
+
+    assert set(result.data) == declared
+
+
+@pytest.mark.asyncio
+async def test_backend_can_ask_the_user_through_the_proxy():
+    """An elicitation request from a backend that uses the handshake reaches the client."""
+    backend = FastMCP('backend-server')
+
+    @backend.tool()
+    async def ask_name(ctx: Context) -> str:
+        """Ask the user for a name."""
+        answer = await ctx.elicit('What is your name?', response_type=str)
+        return f'{answer.action}: {getattr(answer, "data", None)}'
+
+    async def answer(message, response_type, params, context):
+        return response_type(value='Superman')
+
+    proxy = make_proxy_to(backend, backend_mode='legacy')
+    async with Client(proxy, mode='legacy', elicitation_handler=answer) as client:
+        result = await client.call_tool('ask_name')
+
+    assert result.data == 'accept: Superman'
 
 
 @pytest.mark.asyncio

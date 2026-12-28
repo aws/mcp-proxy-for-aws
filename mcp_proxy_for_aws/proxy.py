@@ -16,6 +16,8 @@ import asyncio
 import httpx2
 import logging
 from botocore.exceptions import BotoCoreError
+from collections.abc import Generator
+from contextlib import contextmanager
 from fastmcp import Client
 from fastmcp.client.transports import ClientTransport
 from fastmcp.server.providers.proxy import StatefulProxyClient
@@ -25,7 +27,35 @@ from mcp_types.jsonrpc import jsonrpc_message_adapter
 from typing_extensions import override
 
 
+try:
+    from fastmcp.server.providers.proxy import _initializing_front_capabilities
+except ImportError:
+    # fastmcp added this in 4.2.5. Earlier versions declare all three relayed features to every
+    # backend, so there is nothing to set. If a later version renames it, the tests that check
+    # what the backend is told will fail.
+    _initializing_front_capabilities = None
+
+
 logger = logging.getLogger(__name__)
+
+
+@contextmanager
+def _client_capabilities_for_backend(request: InitializeRequest | None) -> Generator[None]:
+    """Let a backend session opened here declare which features ``request``'s client has.
+
+    fastmcp relays elicitation, sampling and roots only if the client declared them. While
+    that client's own handshake is still running, fastmcp knows its capabilities only from
+    this variable. It sets the variable for the connection it opens itself, but this proxy
+    connects before that. Left unset, the client would count as supporting none of the three.
+    """
+    if _initializing_front_capabilities is None or request is None:
+        yield
+        return
+    token = _initializing_front_capabilities.set(request.params.capabilities)
+    try:
+        yield
+    finally:
+        _initializing_front_capabilities.reset(token)
 
 
 class AWSMCPProxyClient(StatefulProxyClient):
@@ -150,7 +180,8 @@ class AWSMCPProxyClientFactory:
         if not self._connected:
             async with self._connect_lock:
                 if not self._connected:
-                    await client._connect()
+                    with _client_capabilities_for_backend(self._initialize_request):
+                        await client._connect()
                     self._connected = True
         return client
 
