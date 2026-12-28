@@ -425,8 +425,9 @@ async def _sign_request_hook(
             'No AWS credentials available. Configure credentials or use --skip-auth to send unsigned requests.'
         )
 
-    # Create SigV4 auth and use its signing logic
-    auth = SigV4HTTPXAuth(credentials, service, region)
+    # Refreshable credentials can rotate between individual field reads.
+    # Use one consistent snapshot for this request's signature.
+    auth = SigV4HTTPXAuth(credentials.get_frozen_credentials(), service, region)
 
     # Call auth_flow to sign the request (it modifies request in-place)
     auth_flow = auth.auth_flow(request)

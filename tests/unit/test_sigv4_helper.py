@@ -668,3 +668,46 @@ class TestUserAgentOnSentRequests:
         user_agent = request.headers['User-Agent']
         assert 'mcp-proxy-for-aws/' in user_agent
         assert 'probe-client' not in user_agent
+
+    @pytest.mark.asyncio
+    async def test_sign_request_hook_uses_frozen_credentials_snapshot(self):
+        """Rotating RefreshableCredentials must not mix key/secret/token in one signature (#467)."""
+        from botocore.credentials import RefreshableCredentials
+
+        generation = 0
+
+        def refresh() -> dict[str, str]:
+            nonlocal generation
+            generation += 1
+            expiry = datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(minutes=5)
+            return {
+                'access_key': f'AKIA_GEN_{generation}',
+                'secret_key': f'SECRET_GEN_{generation}',
+                'token': f'TOKEN_GEN_{generation}',
+                'expiry_time': expiry.isoformat(),
+            }
+
+        creds = RefreshableCredentials.create_from_metadata(
+            metadata=refresh(),
+            refresh_using=refresh,
+            method='process',
+        )
+        mock_session = Mock()
+        mock_session.get_credentials.return_value = creds
+
+        request = httpx2.Request(
+            'POST',
+            'https://aws-mcp.us-east-1.api.aws/mcp',
+            headers={'Host': 'aws-mcp.us-east-1.api.aws'},
+            content=b'{"jsonrpc":"2.0","id":1}',
+        )
+
+        with patch('mcp_proxy_for_aws.sigv4_helper.create_aws_session', return_value=mock_session):
+            await _sign_request_hook('us-east-1', 'aws-mcp', None, False, request)
+
+        auth_header = request.headers['Authorization']
+        token_header = request.headers['X-Amz-Security-Token']
+        # Extract generation from AKIA_GEN_<n> and TOKEN_GEN_<n> and ensure they match
+        key_gen = auth_header.split('Credential=AKIA_GEN_')[1].split('/')[0]
+        token_gen = token_header.removeprefix('TOKEN_GEN_')
+        assert key_gen == token_gen
