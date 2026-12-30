@@ -33,6 +33,7 @@ from collections.abc import Sequence
 from fastmcp import Client
 from fastmcp.exceptions import ToolError
 from fastmcp.server.middleware import CallNext, Middleware, MiddlewareContext
+from fastmcp.server.providers.proxy import _forwardable_server_meta
 from fastmcp.tools import Tool, ToolResult
 from mcp_proxy_for_aws.utils import create_transport_with_sigv4, determine_aws_region
 from typing import Any, cast
@@ -269,7 +270,9 @@ class ProfileOverrideMiddleware(Middleware):
             return ToolResult(
                 content=result.content,
                 structured_content=result.structured_content,
-                meta=result.meta,
+                # Same filter FastMCP applies on the default proxy path: drop
+                # connection-owned keys and the backend's serverInfo stamp.
+                meta=_forwardable_server_meta(result.meta) or None,
             )
         except ToolError:
             raise
