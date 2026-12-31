@@ -16,6 +16,7 @@ import anyio
 import httpx2
 import logging
 import mcp.types as mt
+from collections.abc import Iterator
 from fastmcp.exceptions import ToolError
 from fastmcp.server.middleware import CallNext, Middleware, MiddlewareContext
 from fastmcp.tools import ToolResult
@@ -23,6 +24,25 @@ from mcp import MCPError
 
 
 logger = logging.getLogger(__name__)
+
+
+def _walk_chain(error: BaseException, *, include_context: bool) -> Iterator[BaseException]:
+    """Yield the error and the errors it is chained to, each of them once.
+
+    The chain can be a circle: when an error is raised again while an error it caused
+    is being handled, its ``__context__`` is that second error, whose ``__cause__`` is
+    the first one.
+
+    Args:
+        error: The error to start from
+        include_context: Whether to follow ``__context__`` where there is no ``__cause__``
+    """
+    seen: set[int] = set()
+    current: BaseException | None = error
+    while current is not None and id(current) not in seen:
+        seen.add(id(current))
+        yield current
+        current = current.__cause__ or (current.__context__ if include_context else None)
 
 
 class ToolErrorMiddleware(Middleware):
@@ -61,9 +81,7 @@ class ToolErrorMiddleware(Middleware):
         except Exception as e:
             tool_name = context.message.name
             # Transport errors and timeouts often have no text, so name the root cause too.
-            root: BaseException = e
-            while root.__cause__ is not None:
-                root = root.__cause__
+            *_, root = _walk_chain(e, include_context=False)
             detail = f'{e} ({type(root).__name__})'
             logger.error('Tool call %r failed: %s.', tool_name, detail)
             message = f'Tool call {tool_name!r} failed: {detail}. Please retry.'
@@ -85,8 +103,7 @@ class ToolErrorMiddleware(Middleware):
         MCPError rather than an HTTPStatusError; the transport hook gives that
         error the HTTP status as its code.
         """
-        current: BaseException | None = error
-        while current is not None:
+        for current in _walk_chain(error, include_context=True):
             if isinstance(current, httpx2.HTTPStatusError) and current.response.status_code in (
                 401,
                 403,
@@ -96,5 +113,4 @@ class ToolErrorMiddleware(Middleware):
                 return True
             if isinstance(current, ValueError) and 'credentials' in str(current).lower():
                 return True
-            current = current.__cause__ or current.__context__
         return False

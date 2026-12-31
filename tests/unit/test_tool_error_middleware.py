@@ -18,6 +18,7 @@ import anyio
 import httpx2
 import mcp.types as mt
 import pytest
+import signal
 from fastmcp.exceptions import ToolError
 from fastmcp.server.middleware import MiddlewareContext
 from fastmcp.tools import ToolResult
@@ -199,3 +200,46 @@ class TestCredentialErrorFromTheSdk:
     def test_other_mcp_errors_are_not(self, code):
         """Other codes are not credential errors."""
         assert not ToolErrorMiddleware._is_credential_error(MCPError(code=code, message='x'))
+
+
+@pytest.mark.skipif(not hasattr(signal, 'SIGALRM'), reason='needs SIGALRM')
+class TestCircularExceptionChain:
+    """An error whose chain leads back to itself is still answered."""
+
+    @pytest.fixture(autouse=True)
+    def _stop_an_endless_loop(self):
+        """Fail after five seconds; a loop that never awaits cannot be cancelled by asyncio."""
+
+        def on_alarm(signum, frame):
+            raise TimeoutError('The exception chain was walked without end')
+
+        previous = signal.signal(signal.SIGALRM, on_alarm)
+        signal.alarm(5)
+        yield
+        signal.alarm(0)
+        signal.signal(signal.SIGALRM, previous)
+
+    @pytest.mark.asyncio
+    async def test_error_raised_again_while_its_wrapper_is_handled(self):
+        """A failed reconnect raises the cause of the error that is being handled."""
+
+        async def reconnect(context: MiddlewareContext[mt.CallToolRequestParams]) -> ToolResult:
+            lost = httpx2.ConnectError('All connection attempts failed')
+            try:
+                raise RuntimeError('Client failed to connect') from lost
+            except RuntimeError:
+                raise lost
+
+        with pytest.raises(ToolError, match=r'attempts failed \(ConnectError\)'):
+            await _make_middleware().on_call_tool(_make_context(), reconnect)
+
+    @pytest.mark.asyncio
+    async def test_errors_that_name_each_other_as_cause(self):
+        """The search for the root cause ends as well."""
+        error = RuntimeError('first')
+        error.__cause__ = ValueError('second')
+        error.__cause__.__cause__ = error
+        call_next = AsyncMock(side_effect=error)
+
+        with pytest.raises(ToolError, match=r'first \(ValueError\)'):
+            await _make_middleware().on_call_tool(_make_context(), call_next)
