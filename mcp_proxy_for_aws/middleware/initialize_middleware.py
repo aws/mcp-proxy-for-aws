@@ -14,6 +14,14 @@
 
 import logging
 import mcp.types as mt
+from botocore.exceptions import (
+    CredentialRetrievalError,
+    NoCredentialsError,
+    PartialCredentialsError,
+    SSOTokenLoadError,
+    TokenRetrievalError,
+    UnauthorizedSSOTokenError,
+)
 from fastmcp.server.middleware import CallNext, Middleware, MiddlewareContext
 from mcp_proxy_for_aws.context import (
     get_client_capabilities,
@@ -26,6 +34,35 @@ from typing_extensions import override
 
 
 logger = logging.getLogger(__name__)
+
+# botocore does not put these under one base class: TokenRetrievalError and the SSO errors
+# derive from BotoCoreError directly, not from CredentialRetrievalError.
+_CREDENTIAL_ERRORS = (
+    CredentialRetrievalError,
+    NoCredentialsError,
+    PartialCredentialsError,
+    SSOTokenLoadError,
+    TokenRetrievalError,
+    UnauthorizedSSOTokenError,
+)
+
+
+def _is_credential_failure(error: BaseException) -> bool:
+    """Whether ``error`` is, or was caused by, a failure to resolve AWS credentials.
+
+    An expired SSO token or a missing profile is a local condition. It does not clear by
+    itself the way an unreachable backend may, so it must not be reported to a client as a
+    working server. The cause chain is followed because the MCP layer wraps what the signing
+    code raises.
+    """
+    seen: set[int] = set()
+    current: BaseException | None = error
+    while current is not None and id(current) not in seen:
+        seen.add(id(current))
+        if isinstance(current, _CREDENTIAL_ERRORS):
+            return True
+        current = current.__cause__ or current.__context__
+    return False
 
 
 class InitializeMiddleware(Middleware):
@@ -206,9 +243,14 @@ class InitializeMiddleware(Middleware):
         logger.info('No initialize handshake seen; connecting backend on %s.', context.method)
         try:
             client = await self._client_factory.ensure_connected()
-        except Exception:
+        except Exception as error:
             logger.exception('Backend connect failed on %s.', context.method)
             if context.method != 'server/discover':
+                raise
+            if _is_credential_failure(error):
+                # Credentials that do not resolve are not an unreachable backend: they will
+                # not clear on their own, and answering the era probe would show the client a
+                # server that is connected and then fails every list call.
                 raise
             return
 

@@ -16,6 +16,7 @@ import asyncio
 import inspect
 import mcp.types as mt
 import pytest
+from botocore.exceptions import TokenRetrievalError
 from fastmcp import Client, FastMCP
 from fastmcp.client.transports import FastMCPTransport
 from fastmcp.server.providers.proxy import FastMCPProxy
@@ -717,3 +718,49 @@ async def test_concurrent_requests_all_fail_while_the_backend_is_unreachable():
     assert all(isinstance(result, MCPError) for result in results)
     call_next.assert_not_awaited()
     assert not factory.connected
+
+
+@pytest.mark.asyncio
+async def test_credential_failure_fails_the_era_probe_instead_of_looking_connected():
+    """Credentials that do not resolve must fail `server/discover`, not answer it.
+
+    An unreachable backend still answers the probe (see the test above): a client that sees
+    an error there takes the proxy for a legacy server. An expired SSO token is different.
+    It does not clear by itself, and answering the probe shows the client a connected server
+    whose every list call then fails, with nothing to tell that apart from a server with no
+    tools. The check also has to see through a wrapper, because the MCP layer wraps what the
+    signing code raises.
+    """
+    expired = TokenRetrievalError(provider='sso', error_msg='Token has expired and refresh failed')
+    wrapped = MCPError(code=mt.INTERNAL_ERROR, message='backend refused the connection')
+    wrapped.__cause__ = TokenRetrievalError(
+        provider='sso', error_msg='Token has expired and refresh failed'
+    )
+
+    for failure in (expired, wrapped):
+        mock_client = make_client(failure)
+        mock_client.instructions = None
+        middleware = InitializeMiddleware(make_factory(mock_client))
+        call_next = AsyncMock(return_value='result')
+
+        discover = Mock()
+        discover.method = 'server/discover'
+        discover.fastmcp_context = None
+
+        with pytest.raises(Exception) as caught:
+            await middleware.on_request(discover, call_next)
+        assert caught.value is failure
+        call_next.assert_not_awaited()
+
+    # A backend that cannot be reached still answers the probe, as it did before.
+    unreachable = MCPError(code=mt.INTERNAL_ERROR, message='backend refused the connection')
+    mock_client = make_client(unreachable)
+    mock_client.instructions = None
+    middleware = InitializeMiddleware(make_factory(mock_client))
+    call_next = AsyncMock(return_value='result')
+
+    discover = Mock()
+    discover.method = 'server/discover'
+    discover.fastmcp_context = None
+
+    assert await middleware.on_request(discover, call_next) == 'result'
