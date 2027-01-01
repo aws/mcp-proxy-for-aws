@@ -145,6 +145,7 @@ async def run_proxy(args) -> None:
             args.disable_telemetry,
             args.skip_auth,
             args.headers,
+            args.read_only,
         )
 
         if args.retries:
@@ -196,6 +197,7 @@ def add_profile_override_middleware(
     disable_telemetry: bool = False,
     skip_auth: bool = False,
     headers: dict[str, str] | None = None,
+    read_only: bool = False,
 ) -> ProfileOverrideMiddleware | None:
     """Add profile override middleware to target MCP server.
 
@@ -211,6 +213,7 @@ def add_profile_override_middleware(
         disable_telemetry: Whether to disable telemetry on profile transports
         skip_auth: Whether to skip signing when credentials are unavailable
         headers: Additional HTTP headers to send on every request
+        read_only: Whether to enforce read-only on calls routed through non-default profiles
 
     Returns:
         The ProfileOverrideMiddleware instance if added, None otherwise
@@ -231,6 +234,7 @@ def add_profile_override_middleware(
         disable_telemetry=disable_telemetry,
         skip_auth=skip_auth,
         headers=headers,
+        read_only=read_only,
     )
     mcp.add_middleware(middleware)
     return middleware
