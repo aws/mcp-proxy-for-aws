@@ -488,6 +488,10 @@ async def _inject_metadata_hook(metadata: dict[str, Any], request: httpx2.Reques
 
             # Check if it's a JSON-RPC request
             if isinstance(body, dict) and 'jsonrpc' in body:
+                # JSON-RPC params are optional: a request such as tools/list may have none
+                if 'method' in body and 'id' in body:
+                    body.setdefault('params', {})
+
                 # Ensure _meta exists in params
                 if '_meta' not in body['params']:
                     body['params']['_meta'] = {}
