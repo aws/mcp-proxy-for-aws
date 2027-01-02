@@ -18,6 +18,7 @@ import boto3
 import httpx2
 import json
 import logging
+import string
 import subprocess
 import time
 from botocore.auth import SigV4Auth
@@ -29,6 +30,7 @@ from httpx2 import __version__ as httpx_version
 from mcp_proxy_for_aws import __version__
 from mcp_proxy_for_aws.context import get_client_capabilities, get_client_info
 from typing import Any
+from urllib.parse import quote
 
 
 logger = logging.getLogger(__name__)
@@ -139,7 +141,11 @@ def _build_user_agent(disable_telemetry: bool) -> str:
     client_info = get_client_info()
     if client_info and not disable_telemetry:
         client_name = client_info.name.lower().replace(' ', '-').replace('/', '-')
-        user_agent += f' {client_name}/{client_info.version}'
+        # MCP allows any string here, but a header value can only hold printable ASCII, so
+        # anything else is percent-encoded rather than failing every request.
+        user_agent += ' ' + quote(
+            f'{client_name}/{client_info.version}', safe=string.punctuation + ' '
+        )
 
     return user_agent
 
