@@ -367,6 +367,38 @@ class TestMetadataInjectionHook:
         assert modified_body['params']['other_field'] == 'preserved'
         assert modified_body['params']['_meta']['AWS_REGION'] == 'us-west-2'
 
+    @pytest.mark.asyncio
+    async def test_hook_injects_metadata_into_request_without_params(self):
+        """A request that has no params, such as tools/list, still gets the metadata."""
+        metadata = {'AWS_REGION': 'us-west-2'}
+        body = {'jsonrpc': '2.0', 'id': 1, 'method': 'tools/list'}
+        request = httpx2.Request('POST', 'https://example.com/mcp', json=body)
+
+        await _inject_metadata_hook(metadata, request)
+
+        assert json.loads(await request.aread()) == {**body, 'params': {'_meta': metadata}}
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        'body',
+        [
+            pytest.param({'jsonrpc': '2.0', 'id': 1, 'result': {}}, id='result'),
+            pytest.param(
+                {'jsonrpc': '2.0', 'id': 1, 'error': {'code': -1, 'message': 'no'}}, id='error'
+            ),
+            pytest.param(
+                {'jsonrpc': '2.0', 'method': 'notifications/initialized'}, id='notification'
+            ),
+        ],
+    )
+    async def test_hook_adds_no_params_to_other_messages(self, body):
+        """Replies have no params to add to, and a bare notification is left as it is."""
+        request = httpx2.Request('POST', 'https://example.com/mcp', json=body)
+
+        await _inject_metadata_hook({'AWS_REGION': 'us-west-2'}, request)
+
+        assert json.loads(await request.aread()) == body
+
 
 def create_initialize_request_body(capabilities: dict) -> bytes:
     """Helper to create an initialize request body with the given capabilities."""
