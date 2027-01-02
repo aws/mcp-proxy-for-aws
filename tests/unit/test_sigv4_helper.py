@@ -657,6 +657,31 @@ class TestUserAgentOnSentRequests:
         assert request.headers['Authorization'].startswith('AWS4-HMAC-SHA256 ')
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ('name', 'version', 'expected'),
+        [
+            pytest.param('Café Agent', '1.0', 'caf%C3%A9-agent/1.0', id='latin'),
+            pytest.param('助手', '1.0', '%E5%8A%A9%E6%89%8B/1.0', id='cjk'),
+            pytest.param('agent', '1.0-β', 'agent/1.0-%CE%B2', id='version'),
+            pytest.param('agent\n', '1.0', 'agent%0A/1.0', id='control-character'),
+            pytest.param('Agent (x86) 50%', '1.0 beta', 'agent-(x86)-50%/1.0 beta', id='ascii'),
+        ],
+    )
+    async def test_sent_request_survives_any_client_name(self, aws_env, name, version, expected):
+        """MCP puts no limit on the characters in the client's name, but HTTP headers do."""
+        set_client_info(Implementation(name=name, version=version))
+        try:
+            request = await self._send(disable_telemetry=False)
+        finally:
+            set_client_info(None)
+
+        user_agent = request.headers['User-Agent']
+        assert user_agent == (
+            f'python-httpx2/{httpx_version} mcp-proxy-for-aws/{__version__} {expected}'
+        )
+        assert request.headers['Authorization'].startswith('AWS4-HMAC-SHA256 ')
+
+    @pytest.mark.asyncio
     async def test_sent_request_omits_client_info_when_telemetry_disabled(self, aws_env):
         """`--disable-telemetry` has to suppress the suffix on the wire too."""
         set_client_info(Implementation(name='Probe Client', version='4.2'))
